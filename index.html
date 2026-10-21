@@ -2116,6 +2116,42 @@
   </div>
 </div>
 
+<!-- MANUAL PROGRAM BUILDER MODAL -->
+<div class="modal-backdrop" id="modal-manualBuilder">
+  <div class="modal" style="max-width:600px;max-height:90vh;overflow-y:auto">
+    <div class="modal-header"><div class="modal-title">BUILD PROGRAM MANUALLY</div><button class="modal-close" onclick="closeModal('manualBuilder')"><svg><use href="#i-x"/></svg></button></div>
+    <div style="font-size:11px;color:var(--text-faint);margin-bottom:16px;line-height:1.5">Enter exercises for each day from your trainer's program. Upload the PDF as a side reference (no AI needed).</div>
+
+    <!-- PDF reference panel -->
+    <div style="margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--border)">
+      <div style="font-size:10px;color:var(--text-faint);letter-spacing:.15em;font-family:'JetBrains Mono';font-weight:600;margin-bottom:8px">REFERENCE PDF (OPTIONAL)</div>
+      <input type="file" id="mbPdfInput" accept="application/pdf" style="display:none" onchange="mbLoadPdf(event)"/>
+      <button id="mbPdfBtn" class="auth-btn auth-btn-secondary" style="margin-bottom:0" onclick="document.getElementById('mbPdfInput').click()">UPLOAD PDF AS REFERENCE</button>
+      <div id="mbPdfText" style="display:none;margin-top:12px;max-height:180px;overflow-y:auto;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px">
+        <div style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';letter-spacing:.1em;margin-bottom:8px">PDF TEXT — USE AS REFERENCE WHILE FILLING IN BELOW</div>
+        <div id="mbPdfTextContent" style="font-size:11px;color:var(--text-dim);white-space:pre-wrap;line-height:1.6"></div>
+      </div>
+    </div>
+
+    <!-- Days -->
+    <div style="font-size:10px;color:var(--text-faint);letter-spacing:.15em;font-family:'JetBrains Mono';font-weight:600;margin-bottom:10px">WORKOUT DAYS</div>
+    <div id="mbDaysContainer"></div>
+
+    <!-- Save -->
+    <div style="border-top:1px solid var(--border);padding-top:16px;margin-top:8px">
+      <div class="auth-input-group">
+        <label class="auth-label">PROGRAM NAME</label>
+        <input type="text" class="auth-input" id="mbProgramName" placeholder="e.g., Coach Mike's Push Pull Legs"/>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;font-size:12px;color:var(--text-dim)">
+        <input type="checkbox" id="mbActivateNow" checked style="width:16px;height:16px;accent-color:var(--lime)"/>
+        <label for="mbActivateNow">Activate immediately (replaces current program)</label>
+      </div>
+      <button class="auth-btn" onclick="mbSave()">SAVE PROGRAM</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="modal-editProgram">
   <div class="modal" style="max-width:600px">
     <div class="modal-header"><div class="modal-title">EDIT PROGRAM</div><button class="modal-close" onclick="closeModal('editProgram')"><svg><use href="#i-x"/></svg></button></div>
@@ -3171,6 +3207,7 @@ function renderProgramTab() {
       <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
         <button class="btn primary" data-advanced style="min-height:48px;font-size:12px;display:flex;align-items:center;justify-content:center;gap:7px" onclick="document.getElementById('pdfUploadInput').click()"><svg style="width:15px;height:15px;flex-shrink:0"><use href="#i-file"/></svg>Upload Trainer PDF</button>
         <button class="btn" style="min-height:48px;font-size:12px;display:flex;align-items:center;justify-content:center;gap:7px" onclick="showTab('warroom')"><svg style="width:15px;height:15px;flex-shrink:0"><use href="#i-sparkle"/></svg>Generate with AI</button>
+        <button class="btn" style="min-height:48px;font-size:12px;display:flex;align-items:center;justify-content:center;gap:7px" onclick="openManualBuilder()"><svg style="width:15px;height:15px;flex-shrink:0"><use href="#i-edit"/></svg>Build Manually</button>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:14px">
         <label style="display:block;font-size:10px;color:var(--text-faint);letter-spacing:0.12em;font-family:'JetBrains Mono';font-weight:600;margin-bottom:6px">SAVE CURRENT PROGRAM AS</label>
@@ -6919,6 +6956,207 @@ async function confirmSavePdfProgram(){
     haptic(40);
     showTab('workouts');
   }
+}
+
+/* ═════════════════ MANUAL PROGRAM BUILDER ═════════════════ */
+const MB_DEFAULT_DAYS = ["Monday","Tuesday","Wednesday","Thursday","Friday"];
+let mbState = null;
+let mbExpandedDays = {};
+
+function openManualBuilder() {
+  mbState = {
+    days: Object.fromEntries(
+      MB_DEFAULT_DAYS.map(d => [d, { label: '', exercises: [{ name: '', sets: '', reps: '', weight: '' }] }])
+    )
+  };
+  mbExpandedDays = { Monday: true };
+  document.getElementById('mbProgramName').value = '';
+  document.getElementById('mbActivateNow').checked = true;
+  document.getElementById('mbPdfText').style.display = 'none';
+  document.getElementById('mbPdfTextContent').textContent = '';
+  document.getElementById('mbPdfBtn').textContent = 'UPLOAD PDF AS REFERENCE';
+  mbRenderDays();
+  openModal('manualBuilder');
+}
+
+function mbRenderDays() {
+  const container = document.getElementById('mbDaysContainer');
+  if (!container || !mbState) return;
+  const days = Object.keys(mbState.days);
+  container.innerHTML = days.map(day => {
+    const d = mbState.days[day];
+    const exp = !!mbExpandedDays[day];
+    const shortDay = day.slice(0, 3).toUpperCase();
+    const exRows = exp ? d.exercises.map((ex, i) => `
+      <div style="display:grid;grid-template-columns:2fr .45fr .7fr .7fr 28px;gap:5px;margin-bottom:6px;align-items:center">
+        <input class="auth-input" id="mb-ex-${day}-${i}-name" value="${sanitizeHTML(ex.name)}" placeholder="Exercise name" style="margin:0;padding:7px 9px;font-size:12px"/>
+        <input class="auth-input" id="mb-ex-${day}-${i}-sets" value="${sanitizeHTML(ex.sets)}" placeholder="Sets" style="margin:0;padding:7px 6px;font-size:12px;text-align:center"/>
+        <input class="auth-input" id="mb-ex-${day}-${i}-reps" value="${sanitizeHTML(ex.reps)}" placeholder="Reps" style="margin:0;padding:7px 8px;font-size:12px"/>
+        <input class="auth-input" id="mb-ex-${day}-${i}-weight" value="${sanitizeHTML(ex.weight)}" placeholder="Weight" style="margin:0;padding:7px 8px;font-size:12px"/>
+        <button onclick="mbRemoveEx('${day}',${i})" style="background:none;border:none;cursor:pointer;color:var(--text-faint);padding:2px;line-height:1" title="Remove"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><use href="#i-x"/></svg></button>
+      </div>`).join('') : '';
+    return `
+      <div style="border:1px solid var(--border);border-radius:8px;margin-bottom:8px;overflow:hidden">
+        <button onclick="mbToggleDay('${day}')" style="width:100%;display:flex;align-items:center;padding:10px 14px;background:var(--bg-card);border:none;cursor:pointer;min-height:44px;font-family:inherit;gap:8px">
+          <span style="font-size:11px;font-weight:700;color:var(--lime);letter-spacing:0.12em;font-family:'JetBrains Mono';flex-shrink:0">${shortDay}</span>
+          ${exp
+            ? `<input class="auth-input" id="mb-label-${day}" value="${sanitizeHTML(d.label)}" placeholder="e.g., Upper Body Push" onclick="event.stopPropagation()" style="flex:1;margin:0;padding:6px 9px;font-size:12px"/>`
+            : `<span style="font-size:12px;color:${d.label ? 'var(--text-dim)' : 'var(--text-faint)'};flex:1;text-align:left;padding-left:2px;font-style:${d.label ? 'normal' : 'italic'}">${d.label || 'No label'}</span>`}
+          <span style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';flex-shrink:0">${d.exercises.filter(e => e.name).length || d.exercises.length} EX</span>
+          <svg style="width:16px;height:16px;color:var(--text-faint);transform:${exp ? 'rotate(180deg)' : 'none'};transition:transform 0.2s;flex-shrink:0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><use href="#i-chevron"/></svg>
+        </button>
+        ${exp ? `
+        <div style="padding:12px 14px">
+          <div style="display:grid;grid-template-columns:2fr .45fr .7fr .7fr 28px;gap:5px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border)">
+            <span style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';letter-spacing:.08em">EXERCISE</span>
+            <span style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';letter-spacing:.08em">SETS</span>
+            <span style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';letter-spacing:.08em">REPS</span>
+            <span style="font-size:9px;color:var(--text-faint);font-family:'JetBrains Mono';letter-spacing:.08em">WEIGHT</span>
+            <span></span>
+          </div>
+          ${exRows}
+          <button onclick="mbAddEx('${day}')" style="width:100%;padding:8px;background:none;border:1px dashed var(--border);border-radius:6px;color:var(--text-faint);font-size:11px;cursor:pointer;font-family:'JetBrains Mono';letter-spacing:.08em;margin-top:4px">+ ADD EXERCISE</button>
+        </div>` : ''}
+      </div>`;
+  }).join('');
+
+  const weekendDays = ['Saturday','Sunday'].filter(d => !mbState.days[d]);
+  if (weekendDays.length > 0) {
+    container.innerHTML += `<div style="display:flex;gap:8px;margin-top:4px">${
+      weekendDays.map(d => `<button onclick="mbAddDay('${d}')" style="flex:1;padding:8px;background:none;border:1px dashed var(--border);border-radius:6px;color:var(--text-faint);font-size:10px;cursor:pointer;font-family:'JetBrains Mono';letter-spacing:.08em">+ ADD ${d.toUpperCase()}</button>`).join('')
+    }</div>`;
+  }
+}
+
+function mbSyncInputs() {
+  if (!mbState) return;
+  Object.keys(mbState.days).forEach(day => {
+    const labelEl = document.getElementById(`mb-label-${day}`);
+    if (labelEl) mbState.days[day].label = labelEl.value;
+    mbState.days[day].exercises.forEach((ex, i) => {
+      ['name','sets','reps','weight'].forEach(f => {
+        const el = document.getElementById(`mb-ex-${day}-${i}-${f}`);
+        if (el) ex[f] = el.value;
+      });
+    });
+  });
+}
+
+function mbToggleDay(day) {
+  mbSyncInputs();
+  mbExpandedDays[day] = !mbExpandedDays[day];
+  mbRenderDays();
+}
+
+function mbAddEx(day) {
+  mbSyncInputs();
+  mbState.days[day].exercises.push({ name: '', sets: '', reps: '', weight: '' });
+  mbRenderDays();
+  setTimeout(() => {
+    const idx = mbState.days[day].exercises.length - 1;
+    document.getElementById(`mb-ex-${day}-${idx}-name`)?.focus();
+  }, 50);
+}
+
+function mbRemoveEx(day, idx) {
+  mbSyncInputs();
+  mbState.days[day].exercises.splice(idx, 1);
+  if (mbState.days[day].exercises.length === 0) {
+    mbState.days[day].exercises.push({ name: '', sets: '', reps: '', weight: '' });
+  }
+  mbRenderDays();
+}
+
+function mbAddDay(day) {
+  mbSyncInputs();
+  mbState.days[day] = { label: '', exercises: [{ name: '', sets: '', reps: '', weight: '' }] };
+  mbExpandedDays[day] = true;
+  mbRenderDays();
+}
+
+async function mbLoadPdf(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (!window.pdfjsLib) { alert('PDF library not loaded. Refresh and try again.'); return; }
+  const btn = document.getElementById('mbPdfBtn');
+  btn.textContent = 'READING PDF…';
+  btn.disabled = true;
+  try {
+    const ab = await file.arrayBuffer();
+    const pdf = await window.pdfjsLib.getDocument({ data: ab }).promise;
+    let text = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map(item => item.str).join(' ') + '\n';
+    }
+    document.getElementById('mbPdfTextContent').textContent = text.trim() || 'No selectable text found (PDF may be image-based).';
+    document.getElementById('mbPdfText').style.display = 'block';
+    btn.textContent = 'CHANGE PDF';
+    btn.disabled = false;
+  } catch (err) {
+    btn.textContent = 'UPLOAD PDF AS REFERENCE';
+    btn.disabled = false;
+    alert('Could not read PDF: ' + err.message);
+  }
+}
+
+async function mbSave() {
+  mbSyncInputs();
+  const name = document.getElementById('mbProgramName').value.trim();
+  if (!name) { alert('Give the program a name first.'); document.getElementById('mbProgramName').focus(); return; }
+
+  const program = {};
+  Object.keys(mbState.days).forEach(day => {
+    const d = mbState.days[day];
+    const exes = d.exercises.filter(ex => ex.name.trim());
+    if (exes.length > 0 || d.label.trim()) {
+      program[day] = {
+        label: d.label.trim() || day,
+        muscleGroups: [],
+        exercises: exes.map(ex => ({
+          name: ex.name.trim(),
+          sets: ex.sets.trim() || '3',
+          reps: ex.reps.trim() || '—',
+          weight: ex.weight.trim() || '—',
+          note: ''
+        }))
+      };
+    }
+  });
+
+  if (Object.keys(program).length === 0) { alert('Add at least one exercise to save.'); return; }
+
+  const activate = document.getElementById('mbActivateNow').checked;
+
+  if (supa && currentUser) {
+    try {
+      if (activate) await supa.from('bb_programs').update({ is_active: false }).eq('user_id', currentUser.id);
+      const { data, error } = await supa.from('bb_programs').insert({
+        user_id: currentUser.id, name, description: 'Built manually', data: program, is_active: activate
+      }).select().single();
+      if (error) throw error;
+      savedPrograms.unshift(data);
+      if (activate) {
+        savedPrograms.forEach(p => p.is_active = p.id === data.id);
+        Object.keys(WORKOUTS).forEach(k => delete WORKOUTS[k]);
+        Object.assign(WORKOUTS, program);
+        state.customProgram = program;
+      }
+    } catch (err) { alert('Save error: ' + err.message); return; }
+  } else {
+    if (activate) {
+      Object.keys(WORKOUTS).forEach(k => delete WORKOUTS[k]);
+      Object.assign(WORKOUTS, program);
+      state.customProgram = program;
+    }
+  }
+
+  persist();
+  closeModal('manualBuilder');
+  haptic([60, 40, 60]);
+  renderProgramTab?.();
+  if (activate) { renderChecklist?.(); showTab('checklist'); } else { showTab('workouts'); }
 }
 
 /* ═════════════════ ASK COACH ═════════════════ */
