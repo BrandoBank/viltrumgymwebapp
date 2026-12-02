@@ -2344,6 +2344,17 @@ setTimeout(() => {
   }
 }, 8000);
 
+// AI coach calls need the signed-in user's token — the server rejects anonymous calls
+async function aiHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  try {
+    const { data } = supa ? await supa.auth.getSession() : { data: {} };
+    const token = data?.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch (e) { /* no session — server will answer 401 */ }
+  return headers;
+}
+
 async function initSupabase() {
   if (localOnlyMode) { showAppShell(); return; }
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) { hideSplash(); document.getElementById('setupScreen').style.display = 'flex'; return; }
@@ -6838,9 +6849,7 @@ CRITICAL RULES:
 
     const response = await fetch("/.netlify/functions/claude", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: await aiHeaders(),
       body: JSON.stringify({
         model: "claude-sonnet-4-6",
         max_tokens: 8192,
@@ -7196,9 +7205,7 @@ Context about this lifter:
   try {
     const response = await fetch("/.netlify/functions/claude", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: await aiHeaders(),
       body: JSON.stringify({
         model: "claude-sonnet-4-6",
         max_tokens: 1024,
@@ -7328,9 +7335,7 @@ Rules:
   try {
     const response = await fetch("/.netlify/functions/claude", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: await aiHeaders(),
       body: JSON.stringify({
         model: "claude-sonnet-4-6",
         max_tokens: 4096,

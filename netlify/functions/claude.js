@@ -5,10 +5,38 @@
  *  1. Method guard — POST only
  *  2. Origin allowlist — rejects requests from unknown origins
  *  3. Input validation — only allowlisted fields forwarded to Anthropic
- *  4. Payload size limit — rejects bodies > 32 KB
+ *  4. Payload size limit — rejects bodies > 200 KB
  *  5. In-memory rate limiting — max 20 requests / minute per IP
  *  6. API key never exposed to client
+ *  7. Signed-in users only — the caller's Supabase session token is verified
+ *     server-side (the Origin header alone can be faked by any script)
+ *  8. Model pinned server-side — callers can't pick a pricier model
+ *  9. Per-user rate limit on top of the per-IP one
  */
+
+// ── Auth (Supabase) ──────────────────────────────────────────────────────────
+// Public project URL + anon key (the same values the browser ships with).
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://hzxizsmmmszsisutrkeq.supabase.co';
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh6eGl6c21tbXN6c2lzdXRya2VxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY3NTIzMDUsImV4cCI6MjA5MjMyODMwNX0.uHPleqJCjZ8Kfxv8QDlEy20LOl6VYVf3cX3cjZHXrNk';
+
+async function verifyUser(authHeader) {
+  const token = (authHeader || '').replace(/^Bearer\s+/i, '').trim();
+  if (!token) return null;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const user = await res.json();
+    return user?.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+// ── Model + token limits ─────────────────────────────────────────────────────
+const MODEL = 'claude-sonnet-4-6';   // the only model the app uses
+const MAX_TOKENS = 8192;             // PDF program import needs the most
 
 // ── Rate limiter (in-memory, per-Lambda-instance) ────────────────────────────
 // Each Netlify function instance is isolated; this is best-effort protection
@@ -16,17 +44,18 @@
 // limiting, use Netlify Edge Functions or an external store (Redis/KV).
 const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 const RATE_LIMIT_MAX       = 20;     // requests per window per IP
+const USER_LIMIT_MAX       = 10;     // requests per window per signed-in user
 
-const rateLimitMap = new Map(); // ip → { count, windowStart }
+const rateLimitMap = new Map(); // ip or user → { count, windowStart }
 
-function isRateLimited(ip) {
+function isRateLimited(key, max = RATE_LIMIT_MAX) {
   const now = Date.now();
-  const entry = rateLimitMap.get(ip);
+  const entry = rateLimitMap.get(key);
   if (!entry || now - entry.windowStart > RATE_LIMIT_WINDOW_MS) {
-    rateLimitMap.set(ip, { count: 1, windowStart: now });
+    rateLimitMap.set(key, { count: 1, windowStart: now });
     return false;
   }
-  if (entry.count >= RATE_LIMIT_MAX) return true;
+  if (entry.count >= max) return true;
   entry.count++;
   return false;
 }
@@ -47,7 +76,7 @@ function isAllowedOrigin(origin) {
 }
 
 // ── Allowlisted request fields forwarded to Anthropic ────────────────────────
-const ALLOWED_FIELDS = new Set(['model', 'max_tokens', 'system', 'messages', 'temperature', 'stream']);
+const ALLOWED_FIELDS = new Set(['max_tokens', 'system', 'messages', 'temperature']);
 
 // ── Max payload size (200 KB) — raised from 32 KB to support PDF upload payloads ──
 const MAX_BODY_BYTES = 204_800;
@@ -59,7 +88,7 @@ exports.handler = async (event) => {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': isAllowedOrigin(origin) ? origin : '',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   };
 
   // Handle CORS preflight
@@ -80,6 +109,19 @@ exports.handler = async (event) => {
   // Rate limit by IP
   const clientIp = event.headers['x-forwarded-for']?.split(',')[0].trim() || 'unknown';
   if (isRateLimited(clientIp)) {
+    return {
+      statusCode: 429,
+      headers: { ...corsHeaders, 'Retry-After': '60' },
+      body: JSON.stringify({ error: { message: 'Too many requests — try again in a minute' } })
+    };
+  }
+
+  // Signed-in users only
+  const user = await verifyUser(event.headers['authorization'] || event.headers['Authorization']);
+  if (!user) {
+    return { statusCode: 401, headers: corsHeaders, body: JSON.stringify({ error: { message: 'Sign in to use the AI coach' } }) };
+  }
+  if (isRateLimited(`user:${user.id}`, USER_LIMIT_MAX)) {
     return {
       statusCode: 429,
       headers: { ...corsHeaders, 'Retry-After': '60' },
@@ -108,15 +150,12 @@ exports.handler = async (event) => {
       if (raw[field] !== undefined) sanitized[field] = raw[field];
     }
 
-    // Enforce model allowlist — only Claude models permitted
-    if (sanitized.model && !String(sanitized.model).startsWith('claude-')) {
-      return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: { message: 'Invalid model' } }) };
-    }
+    // Model is pinned here — whatever the caller sent is ignored
+    sanitized.model = MODEL;
 
-    // Enforce sane token ceiling
-    if (sanitized.max_tokens && sanitized.max_tokens > 8192) {
-      sanitized.max_tokens = 8192;
-    }
+    // Token ceiling
+    const asked = Number(sanitized.max_tokens) || 1024;
+    sanitized.max_tokens = Math.max(1, Math.min(MAX_TOKENS, Math.trunc(asked)));
 
     const response = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
